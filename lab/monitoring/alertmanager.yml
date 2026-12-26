@@ -1,0 +1,33 @@
+# Alertmanager groups the alerts and sends an email.
+# In the demo mailmock receives it (a local test mailbox, nothing is sent outside).
+# In production: a real SMTP server with TLS and a login, or slack_configs / webhook_configs.
+global:
+  smtp_smarthost: mailmock:1125
+  smtp_from: alertmanager@honeytokens-lab.local
+  smtp_require_tls: false   # demo only: mailmock in the same Docker network
+
+route:
+  receiver: oncall
+  group_by: [alertname]
+  group_wait: 5s        # demo: a notification within seconds
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    # Events from a maintenance window wake nobody up: grouped, once a day.
+    - matchers: ['severity="info"']
+      receiver: review
+      group_wait: 1m
+      repeat_interval: 24h
+
+receivers:
+  - name: oncall
+    email_configs:
+      - to: oncall@honeytokens-lab.local
+        send_resolved: true
+        headers:
+          Subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }}): {{ .CommonAnnotations.summary }}'
+  - name: review
+    email_configs:
+      - to: review@honeytokens-lab.local
+        headers:
+          Subject: '[maintenance window] {{ .CommonLabels.alertname }}'

@@ -1,0 +1,134 @@
+micronaut:
+  application:
+    name: honeytokens-lab
+  server:
+    # Loopback only by default: without AUTH_ENABLED the /admin endpoints are open.
+    host: ${APP_HOST:`127.0.0.1`}
+    port: ${APP_PORT:8096}
+  metrics:
+    enabled: true
+    export:
+      prometheus:
+        enabled: true
+        step: PT1M
+        descriptions: true
+  # JWT authentication. Off by default; the lab (docker-compose.yml) switches it on.
+  # AUTH_ENABLED=true needs JWT_SECRET (at least 32 characters) and accounts in AUTH_USERS.
+  security:
+    enabled: ${AUTH_ENABLED:false}
+    authentication: bearer
+    # An unknown address stays a plain 404, not a 401: the FORCED_BROWSING sensor counts them.
+    reject-not-found: false
+    token:
+      generator:
+        access-token:
+          expiration: ${JWT_TTL_SECONDS:3600}
+      jwt:
+        signatures:
+          secret:
+            generator:
+              secret: ${JWT_SECRET:}
+    intercept-url-map:
+      # The API description, the decoy address and the fake endpoint must answer without a token too.
+      - pattern: /openapi.json
+        access: isAnonymous()
+      - pattern: /v3/api-docs
+        access: isAnonymous()
+      - pattern: /verify/**
+        access: isAnonymous()
+      - pattern: /customers/ledger-export
+        access: isAnonymous()
+      # Prometheus scrapes without a token; in the lab the front proxy hides this address.
+      - pattern: /prometheus
+        access: isAnonymous()
+      - pattern: /admin/**
+        access: ROLE_ADMIN
+      # /health shows the database address and version and the disk.
+      - pattern: /health
+        access: ROLE_ADMIN
+      - pattern: /customers/**
+        access: isAuthenticated()
+
+# The metrics endpoint is open even with authentication on; in production secure it.
+endpoints:
+  prometheus:
+    sensitive: false
+
+# Sensors. The thresholds are demo values, see README.
+detect:
+  # false switches the decryption sensors off, e.g. to measure their overhead.
+  enabled: ${DETECT_ENABLED:true}
+  traps-path: ${TRAPS_PATH:keys/traps.json}
+  # Address written into the lure for an AI agent in a trap record (seedTraps -Pai=1).
+  canary-base-url: ${CANARY_BASE_URL:`http://127.0.0.1:8096`}
+  decrypt:
+    window: ${DETECT_DECRYPT_WINDOW:1m}
+    threshold: ${DETECT_DECRYPT_THRESHOLD:100}
+  search:
+    window: ${DETECT_SEARCH_WINDOW:1m}
+    miss-threshold: ${DETECT_SEARCH_MISS_THRESHOLD:10}
+    max-callers: 10000
+  # LOGIN_BRUTE_FORCE: failed logins from one address.
+  login:
+    window: ${DETECT_LOGIN_WINDOW:1m}
+    fail-threshold: ${DETECT_LOGIN_FAIL_THRESHOLD:10}
+    max-callers: 10000
+  # Session rhythm of one IP address. Starting thresholds from ThreatDefence/agentic-attack-detections.
+  rhythm:
+    enabled: ${DETECT_RHYTHM_ENABLED:true}
+    max-callers: 10000
+    # Prometheus scrapes this address at a steady pace.
+    ignored-path: /prometheus
+    # FORCED_BROWSING: requests for addresses the application does not have.
+    burst:
+      window: ${DETECT_BURST_WINDOW:10s}
+      not-found-threshold: ${DETECT_BURST_NOT_FOUND_THRESHOLD:30}
+    # AGENT_PACING: many addresses, short bursts, long pauses, almost no Referer.
+    pacing:
+      window: ${DETECT_PACING_WINDOW:15m}
+      min-paths: ${DETECT_PACING_MIN_PATHS:10}
+      min-active-seconds: ${DETECT_PACING_MIN_ACTIVE_SECONDS:6}
+    # TWIN_PAGE_FETCH: the same address exactly twice within the gap, page after page.
+    twin:
+      gap: ${DETECT_TWIN_GAP:2s}
+      window: ${DETECT_TWIN_WINDOW:1h}
+      min-pages: ${DETECT_TWIN_MIN_PAGES:5}
+
+# Accounts with authentication on: login:password:ROLE_USER or login:password:ROLE_ADMIN, separated by commas.
+auth:
+  users: ${AUTH_USERS:}
+
+crypto:
+  aead-keyset-path: ${AEAD_KEYSET_PATH:keys/aead-keyset.json}
+  prf-keyset-path: ${PRF_KEYSET_PATH:keys/prf-keyset.json}
+  # Optional: keysets on disk encrypted with a key from Vault/OpenBao (*.enc.json files).
+  vault:
+    enabled: ${VAULT_ENABLED:false}
+    address: ${VAULT_ADDR:`http://127.0.0.1:8210`}
+    token: ${VAULT_TOKEN:}
+    key-name: ${VAULT_KEY_NAME:honeytokens-lab}
+
+# JDBC for Flyway only.
+datasources:
+  default:
+    url: jdbc:postgresql://${DB_HOST:`127.0.0.1`}:${DB_PORT:5440}/secure
+    username: ${DB_USER:secure}
+    password: ${DB_PASSWORD:secure}
+    driver-class-name: org.postgresql.Driver
+    db-type: postgres
+    maximum-pool-size: 2
+
+flyway:
+  datasources:
+    default:
+      enabled: true
+
+# The application itself uses R2DBC only.
+r2dbc:
+  datasources:
+    default:
+      url: r2dbc:pool:postgresql://${DB_HOST:`127.0.0.1`}:${DB_PORT:5440}/secure
+      username: ${DB_USER:secure}
+      password: ${DB_PASSWORD:secure}
+      dialect: POSTGRES
+      db-type: postgres

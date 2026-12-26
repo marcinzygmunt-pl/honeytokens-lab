@@ -1,0 +1,20 @@
+# Secrets and evidence never go to the repository
+.env
+.env.*
+!.env.example
+/results/
+/agentic-attack-detections/
+*keyset*.json
+traps.json
+/keys/
+
+build/
+.gradle/
+.micronaut/
+.idea/
+*.iml
+*.log
+*.log.gz
+__pycache__/
+.DS_Store
+Thumbs.db

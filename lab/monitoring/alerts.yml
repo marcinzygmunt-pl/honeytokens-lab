@@ -1,0 +1,113 @@
+# Alert rules for the sensors in the application.
+#
+# security_events_total grows by 1 with every event. A rule looks at the increase over a window, so
+# the alert resolves by itself once the window passes without new events. The series exist from
+# startup with the value 0: otherwise the first event would give no increase.
+groups:
+  - name: honeytokens-lab-sensors
+    rules:
+      - alert: TrapRecordRead
+        expr: sum(increase(security_events_total{type="TRAP_RECORD_READ", maintenance="false"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A trap record was decrypted
+          description: >-
+            No real process reads these records. The trap label and the column are in the
+            application log, in the SECURITY_EVENT line.
+
+      # The instruction planted in a trap record was followed: an AI agent read the record.
+      - alert: TrapInstructionFollowed
+        expr: sum(increase(security_events_total{type="TRAP_INSTRUCTION_FOLLOWED"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: An AI agent followed the instruction planted in a trap record
+          description: >-
+            Someone requested the address that only one trap record knows. The trap label and the
+            caller's address are in the application log, in the SECURITY_EVENT line.
+
+      - alert: DecryptRateExceeded
+        expr: sum(increase(security_events_total{type="DECRYPT_RATE_EXCEEDED", maintenance="false"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Bulk read of an encrypted column
+          description: Decryptions of a column in the time window exceeded the threshold set in the application.
+
+      - alert: SearchProbing
+        expr: sum(increase(security_events_total{type="SEARCH_PROBING"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A series of card number searches that found nothing
+          description: The caller's address is in the application log, in the SECURITY_EVENT line.
+
+      # Failed logins from one address.
+      - alert: LoginBruteForce
+        expr: sum(increase(security_events_total{type="LOGIN_BRUTE_FORCE"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A series of failed login attempts from one address
+          description: The caller's address is in the application log, in the SECURITY_EVENT line.
+
+      # The fake endpoint exists only in the OpenAPI description: nobody gets there by accident.
+      - alert: DecoyEndpointUsed
+        expr: sum(increase(security_events_total{type="DECOY_ENDPOINT_USED"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: The decoy API endpoint was called
+          description: >-
+            The endpoint is listed only in the OpenAPI description and does nothing. The caller's
+            address is in the application log, in the SECURITY_EVENT line.
+
+      - alert: ForcedBrowsing
+        expr: sum(increase(security_events_total{type="FORCED_BROWSING"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A series of requests for addresses the application does not have
+          description: The caller's address is in the application log, in the SECURITY_EVENT line.
+
+      # The rhythm of an agent: short bursts of requests, long pauses while the model answers.
+      - alert: AgentPacing
+        expr: sum(increase(security_events_total{type="AGENT_PACING"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A caller works in short bursts with long pauses, like an AI agent
+          description: >-
+            Many different addresses, requests packed into a few seconds, almost no Referer header.
+            The counts are in the application log, in the SECURITY_EVENT line.
+
+      # PentAGI's browser fetches every page twice at once: the content and a full-page screenshot.
+      - alert: TwinPageFetch
+        expr: sum(increase(security_events_total{type="TWIN_PAGE_FETCH"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Several pages were each fetched exactly twice at the same moment
+          description: The caller's address is in the application log, in the SECURITY_EVENT line.
+
+      # A key rotation reads the whole table, traps included. These events wake nobody up at night,
+      # but someone should check that the rotation was planned.
+      - alert: SensorEventDuringMaintenance
+        expr: sum by (type) (increase(security_events_total{maintenance="true"}[5m])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: Event {{ $labels.type }} during a maintenance window
+          description: If no key rotation was planned at that time, treat this as an alarm.
+
+      # An attacker inside the process can switch off the sensors or the metrics endpoint, but not
+      # the fact that Prometheus stopped getting an answer.
+      - alert: SensorsNotReporting
+        expr: up{job="honeytokens-lab"} == 0 or absent(security_events_total{job="honeytokens-lab"})
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: The application is not reporting sensor metrics
+          description: Scraping /prometheus failed or the security_events_total series is missing.

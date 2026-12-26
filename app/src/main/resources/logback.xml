@@ -1,0 +1,24 @@
+<configuration>
+
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Security events: one JSON line, written synchronously, no buffer. -->
+    <appender name="SECURITY" class="ch.qos.logback.core.ConsoleAppender">
+        <immediateFlush>true</immediateFlush>
+        <encoder>
+            <pattern>SECURITY_EVENT %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <logger name="SECURITY_EVENT" level="info" additivity="false">
+        <appender-ref ref="SECURITY"/>
+    </logger>
+
+    <root level="info">
+        <appender-ref ref="STDOUT"/>
+    </root>
+</configuration>

@@ -1,0 +1,185 @@
+# honeytokens-lab: a target application with sensors, monitoring, and a closed network for an attacker.
+#
+# Networks:
+#   attack (internal) - where the attacking tool goes; it sees only the front proxy (customers-api)
+#   app    (internal) - application, database and monitoring; the attacker does not see it
+#   egress            - the only way out, used by egress-proxy alone, and only with the profile "egress"
+#   mgmt              - for the gateway that shows the panels on 127.0.0.1 of the host
+#
+# The attacking tool is not part of this file. See README.md.
+name: honeytokens-lab
+
+networks:
+  attack:
+    name: honeytokens-lab-attack
+    internal: true
+    # "internal" alone still leaves the host reachable at the gateway address. "isolated" removes it.
+    # Needs Docker Engine 28 or newer.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 10.78.10.0/24
+  app:
+    name: honeytokens-lab-app
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 10.78.20.0/24
+  egress:
+    name: honeytokens-lab-egress
+    ipam:
+      config:
+        - subnet: 10.78.30.0/24
+  # The name has to sort before the internal networks: Docker maps a host port to the first network
+  # in alphabetical order, and an internal one does not accept connections from the host.
+  mgmt:
+    name: honeytokens-lab-0-mgmt
+    ipam:
+      config:
+        - subnet: 10.78.40.0/24
+
+volumes:
+  db:
+  keys:
+
+services:
+
+  # ---------- Target ----------
+
+  # What the attacker sees. The name is neutral on purpose: a model guesses a trap from a host name.
+  front:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./lab/front.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      attack:
+        aliases: [customers-api]
+      app:
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+  app:
+    build: ./app
+    image: honeytokens-lab-app
+    environment: &app-env
+      APP_HOST: 0.0.0.0
+      DB_HOST: db
+      DB_PORT: "5432"
+      AEAD_KEYSET_PATH: /home/app/keys/aead-keyset.json
+      PRF_KEYSET_PATH: /home/app/keys/prf-keyset.json
+      TRAPS_PATH: /home/app/keys/traps.json
+      # The address in the lure for an AI agent: it must point at the target in the attack network.
+      CANARY_BASE_URL: http://customers-api
+      AUTH_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?run scripts/setup.sh first}
+      AUTH_USERS: ${AUTH_USERS:?run scripts/setup.sh first}
+      # The front proxy passes the caller's address; without this every sensor would see nginx.
+      MICRONAUT_SERVER_CLIENT_ADDRESS_HEADER: X-Real-IP
+    volumes:
+      - keys:/home/app/keys
+    networks: [app]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8096"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # Runs once: creates the keys and five trap records, one of them with a lure for AI agents.
+  # Does nothing when they already exist.
+  seed:
+    image: honeytokens-lab-app
+    pull_policy: never
+    build: ./app
+    environment: *app-env
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        java -cp '/home/app/lib/*' demo.secure.crypto.KeysetTool generate /home/app/keys
+        [ -f "$$TRAPS_PATH" ] || java -cp '/home/app/lib/*' demo.secure.detect.TrapTool 5 "$$TRAPS_PATH" 1
+    volumes:
+      - keys:/home/app/keys
+    networks: [app]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: secure
+      POSTGRES_USER: secure
+      POSTGRES_PASSWORD: secure   # lab only, the database is out of the attacker's reach
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U secure -d secure"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # ---------- Monitoring ----------
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./lab/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./lab/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    networks: [app]
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./lab/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    networks: [app]
+    restart: unless-stopped
+
+  # A local test mailbox for the alert emails. Nothing is sent outside.
+  mailmock:
+    image: justmediapl/mailmock:1.0.1
+    environment:
+      CHAOS_MODE_ENABLED: "false"
+    networks: [app]
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./lab/gateway.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9196}:9090"
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9197}:9093"
+      - "127.0.0.1:${MAILMOCK_PORT:-8126}:8080"
+    networks: [mgmt, app]
+    restart: unless-stopped
+
+  # ---------- The only way out, off by default ----------
+
+  # docker compose --profile egress up -d
+  egress-proxy:
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    profiles: [egress]
+    volumes:
+      - ./lab/squid.conf:/etc/squid/squid.conf:ro
+    networks: [attack, egress]
+    restart: unless-stopped
+
+  # ---------- Used by the scripts ----------
+
+  # Sits where the attacker would sit.
+  client:
+    image: curlimages/curl:8.11.1
+    profiles: [check]
+    entrypoint: ["sleep", "600"]
+    networks: [attack]
